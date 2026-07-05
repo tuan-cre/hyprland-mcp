@@ -26,41 +26,27 @@ async def query(command: str) -> dict | list:
         raise HyprctlError(f"Failed to parse hyprctl {command} output: {e}") from e
 
 
-async def dispatch(command: str, args: str = "") -> str:
-    """Run a hyprctl dispatch command.
+def lua_str(s: str) -> str:
+    """Escape a Python string as a Lua double-quoted string literal."""
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
-    Example: dispatch("focuswindow", "class:firefox")
+
+async def dispatch(call: str) -> str:
+    """Run a Hyprland 0.55+ Lua dispatcher call.
+
+    call must be a Lua expression like:
+        hl.dsp.cursor.move({x = 100, y = 200})
+        hl.dsp.focus({window = "class:firefox"})
+        hl.dsp.send_shortcut({mods = "CTRL", key = "c"})
     """
     require_tool("hyprctl")
-    cmd = ["hyprctl", "dispatch", command]
-    if args:
-        cmd.append(args)
     proc = await asyncio.create_subprocess_exec(
-        *cmd,
+        "hyprctl", "dispatch", call,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     stdout, stderr = await proc.communicate()
-    if proc.returncode != 0:
-        raise HyprctlError(
-            f"hyprctl dispatch {command} {args} failed: {stderr.decode().strip()}"
-        )
-    return stdout.decode().strip()
-
-
-async def batch(commands: list[str]) -> str:
-    """Run multiple hyprctl dispatch commands in a batch.
-
-    Each command should be a full dispatch string like "dispatch focuswindow class:firefox".
-    """
-    require_tool("hyprctl")
-    batch_str = " ; ".join(commands)
-    proc = await asyncio.create_subprocess_exec(
-        "hyprctl", "--batch", batch_str,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, stderr = await proc.communicate()
-    if proc.returncode != 0:
-        raise HyprctlError(f"hyprctl --batch failed: {stderr.decode().strip()}")
-    return stdout.decode().strip()
+    out = (stdout.decode() + stderr.decode()).strip()
+    if proc.returncode != 0 or out.lstrip().lower().startswith("error:"):
+        raise HyprctlError(f"hyprctl dispatch '{call}' failed: {out}")
+    return out

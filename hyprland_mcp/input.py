@@ -11,14 +11,8 @@ import asyncio
 from . import hyprctl
 from .errors import InputError, require_tool
 
-# ydotool button codes (hex, with 0xC0 = down+up mask)
-_BUTTON_MAP = {
-    "left": "0xC0",
-    "right": "0xC1",
-    "middle": "0xC2",
-}
-
-# For mouse_drag: separate down/up codes
+# ydotool button codes (hex)
+# Separate down/up for reliable clicking on Wayland
 _BUTTON_DOWN = {
     "left": "0x40",
     "right": "0x41",
@@ -32,29 +26,48 @@ _BUTTON_UP = {
 
 
 async def move_cursor(x: int, y: int) -> None:
-    """Move cursor to absolute coordinates using Hyprland's native movecursor."""
-    await hyprctl.dispatch("movecursor", f"{x} {y}")
+    """Move cursor to absolute coordinates using Hyprland's native cursor.move."""
+    await hyprctl.dispatch(f"hl.dsp.cursor.move({{x = {int(x)}, y = {int(y)}}})")
 
 
 async def click(button: str = "left", double: bool = False) -> None:
-    """Click at the current cursor position using ydotool."""
+    """Click at the current cursor position using ydotool.
+
+    Uses separate down/up events with a small delay for reliability.
+    The combined 0xC0 code sometimes registers as a hold on Wayland.
+    """
     require_tool("ydotool")
-    code = _BUTTON_MAP.get(button)
-    if code is None:
+    down_code = _BUTTON_DOWN.get(button)
+    up_code = _BUTTON_UP.get(button)
+    if down_code is None:
         raise InputError(f"Unknown button: {button}. Use 'left', 'right', or 'middle'.")
 
-    cmd = ["ydotool", "click", code]
-    if double:
-        cmd.extend(["-r", "2", "-D", "50"])
+    iterations = 2 if double else 1
+    for i in range(iterations):
+        # Button down
+        proc = await asyncio.create_subprocess_exec(
+            "ydotool", "click", down_code,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await proc.communicate()
 
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    _, stderr = await proc.communicate()
-    if proc.returncode != 0:
-        raise InputError(f"ydotool click failed: {stderr.decode().strip()}")
+        # Delay so the target app registers the press before release
+        await asyncio.sleep(0.06)
+
+        # Button up
+        proc = await asyncio.create_subprocess_exec(
+            "ydotool", "click", up_code,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await proc.communicate()
+
+        # Post-click settle so the click event fully propagates
+        await asyncio.sleep(0.05)
+
+        if i < iterations - 1:
+            await asyncio.sleep(0.05)
 
 
 async def scroll(direction: str = "down", amount: int = 3) -> None:
@@ -131,21 +144,32 @@ async def type_text(text: str, delay_ms: int = 0) -> None:
         raise InputError(f"wtype failed: {stderr.decode().strip()}")
 
 
+_VALID_MODS = {"CTRL", "SHIFT", "ALT", "SUPER", "MOD2", "MOD3", "MOD5"}
+
+
 async def key_press(keys: str, target: str | None = None) -> None:
-    """Press a key combination using hyprctl dispatch sendshortcut.
+    """Press a key combination using Hyprland's hl.dsp.send_shortcut dispatcher.
 
     Args:
         keys: Key combo like "ctrl+c", "alt+F4", "Return", "super+1"
         target: Optional window selector
     """
-    # Parse "ctrl+shift+c" into mods="CTRL SHIFT" and key="c"
     parts = keys.split("+")
     if len(parts) == 1:
         mods = ""
         key = parts[0]
     else:
         key = parts[-1]
-        mods = " ".join(p.upper() for p in parts[:-1])
+        mods_list = [p.upper() for p in parts[:-1]]
+        for mod in mods_list:
+            if mod not in _VALID_MODS:
+                raise InputError(
+                    f"Unknown modifier: '{mod}'. "
+                    f"Valid modifiers: {', '.join(sorted(_VALID_MODS))}"
+                )
+        mods = " ".join(mods_list)
 
-    target_str = target or ""
-    await hyprctl.dispatch("sendshortcut", f"{mods}, {key}, {target_str}")
+    fields = [f"mods = {hyprctl.lua_str(mods)}", f"key = {hyprctl.lua_str(key)}"]
+    if target:
+        fields.append(f"window = {hyprctl.lua_str(target)}")
+    await hyprctl.dispatch(f"hl.dsp.send_shortcut({{{', '.join(fields)}}})")

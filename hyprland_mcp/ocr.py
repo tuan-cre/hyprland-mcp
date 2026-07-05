@@ -15,22 +15,24 @@ def _check_tesseract():
 def _preprocess_for_ocr(img: PILImage.Image) -> PILImage.Image:
     """Preprocess image for better OCR accuracy, especially on dark themes.
 
-    Detects dark-background images and inverts them. Tesseract works best
-    with black text on white backgrounds.
+    - Upscales 2x so Tesseract sees larger text
+    - Inverts dark backgrounds (Tesseract prefers dark-on-light)
+    - Sharpens edges
     """
-    # Convert to grayscale for analysis
+    # Upscale 2x for better OCR on small UI text
+    w, h = img.size
+    img = img.resize((w * 2, h * 2), PILImage.LANCZOS)
+
+    # Convert to grayscale
     gray = img.convert("L")
 
-    # Sample the image to determine if it's dark-themed
-    # Check average brightness of a sample of pixels
+    # Detect dark theme and invert
     pixels = list(gray.getdata())
     avg_brightness = sum(pixels) / len(pixels)
-
     if avg_brightness < 128:
-        # Dark theme — invert so text becomes dark-on-light
         gray = ImageOps.invert(gray)
 
-    # Light sharpen to improve edge clarity
+    # Sharpen
     gray = gray.filter(ImageFilter.SHARPEN)
 
     return gray
@@ -48,17 +50,22 @@ def extract_boxes(image_bytes: bytes, scale: float = 1.0) -> list[dict]:
     """Run OCR and return word-level bounding boxes.
 
     Returns list of {"text", "x", "y", "w", "h", "conf"} dicts.
-    Coordinates are scaled back to original image coordinates if scale != 1.0.
+    Coordinates are in original image space (upscale is compensated internally).
     Filters out low-confidence noise (conf < 30).
     """
     _check_tesseract()
     img = PILImage.open(io.BytesIO(image_bytes))
     processed = _preprocess_for_ocr(img)
+    # processed is 2x upscaled, so OCR coordinates are 2x
     data = pytesseract.image_to_data(processed, output_type=pytesseract.Output.DICT)
 
     boxes = []
     n = len(data["text"])
-    inv_scale = 1.0 / scale if scale != 1.0 else 1.0
+    # Scale factor: OCR runs on 2x image, we need original coords
+    # Also apply any external scale (from screenshot resize)
+    inv_scale = 0.5  # 2x upscale → divide by 2
+    if scale != 1.0:
+        inv_scale *= (1.0 / scale)
 
     for i in range(n):
         text = data["text"][i].strip()
@@ -112,16 +119,20 @@ def find_text(
         if texts == target_words:
             y_values = [b["y"] for b in span]
             if max(y_values) - min(y_values) < span[0]["h"] * 1.5:
-                # Merge into a single bounding box
+                # Merge all words into one bounding box with padding
                 x = span[0]["x"]
                 y = min(b["y"] for b in span)
                 right = max(b["x"] + b["w"] for b in span)
                 bottom = max(b["y"] + b["h"] for b in span)
+                # Pad by 4px for better click targets
+                pad = 4
+                x = max(0, x - pad)
+                y = max(0, y - pad)
                 avg_conf = sum(b["conf"] for b in span) // len(span)
                 matches.append({
                     "text": " ".join(b["text"] for b in span),
                     "x": x, "y": y,
-                    "w": right - x, "h": bottom - y,
+                    "w": (right - x) + pad * 2, "h": (bottom - y) + pad * 2,
                     "conf": avg_conf,
                 })
 

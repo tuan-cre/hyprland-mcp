@@ -10,13 +10,6 @@ from . import hyprctl
 from .errors import ScreenshotError, require_tool
 
 
-def _compute_scale(native_width: int, max_width: int) -> float | None:
-    """Compute scale factor to fit within max_width. Returns None if no scaling needed."""
-    if native_width <= max_width:
-        return None
-    return max_width / native_width
-
-
 async def _get_monitor_width(monitor: str | None) -> int:
     """Get the native width of a monitor (or the widest if none specified)."""
     monitors = await hyprctl.query("monitors")
@@ -115,8 +108,8 @@ async def capture_raw(
 
 def resize_and_compress(
     png_bytes: bytes,
-    max_width: int = 1024,
-    quality: int = 60,
+    max_width: int = 1920,
+    quality: int = 85,
 ) -> tuple[Image, float]:
     """Resize and JPEG-compress a PNG. Returns (Image, scale_factor)."""
     img = PILImage.open(io.BytesIO(png_bytes))
@@ -139,8 +132,8 @@ async def take_screenshot(
     monitor: str | None = None,
     window: str | None = None,
     region: str | None = None,
-    max_width: int = 1024,
-    quality: int = 60,
+    max_width: int = 1920,
+    quality: int = 85,
     include_cursor: bool = False,
 ) -> tuple[Image, str]:
     """Capture a screenshot, resize to fit max_width.

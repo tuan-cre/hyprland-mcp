@@ -1,9 +1,13 @@
 """Hyprland MCP server — desktop automation tools for Claude."""
 
+import asyncio
+import os
+import time
+
 from mcp.server.fastmcp import FastMCP, Image
 
 from . import hyprctl
-from .errors import check_tools
+from .errors import HyprctlError
 
 mcp = FastMCP(
     "hyprland",
@@ -54,7 +58,13 @@ async def switch_workspace(workspace: str) -> str:
     Args:
         workspace: Workspace name or number (e.g. "1", "3", "special:scratchpad")
     """
-    await hyprctl.dispatch("workspace", workspace)
+    # Hyprland 0.55 Lua API: use hl.dsp.focus({workspace=N}) for workspace switching
+    try:
+        ws_id = int(workspace)
+        await hyprctl.dispatch(f"hl.dsp.focus({{workspace={ws_id}}})")
+    except ValueError:
+        # Named workspace (e.g. "special:magic")
+        await hyprctl.dispatch(f"hl.dsp.focus({{workspace={hyprctl.lua_str(workspace)}}})")
     return f"Switched to workspace {workspace}"
 
 
@@ -115,7 +125,7 @@ async def focus_window(target: str) -> str:
     Args:
         target: Window selector — "class:firefox", "title:My Document", etc.
     """
-    await hyprctl.dispatch("focuswindow", target)
+    await hyprctl.dispatch(f"hl.dsp.focus({{window={hyprctl.lua_str(target)}}})")
     return f"Focused window matching '{target}'"
 
 
@@ -126,7 +136,10 @@ async def close_window(target: str | None = None) -> str:
     Args:
         target: Window selector (e.g. "class:firefox"). If omitted, closes the active window.
     """
-    await hyprctl.dispatch("closewindow", target or "")
+    if target:
+        await hyprctl.dispatch(f"hl.dsp.window.close({{window={hyprctl.lua_str(target)}}})")
+    else:
+        await hyprctl.dispatch("hl.dsp.window.close()")
     return f"Closed window{f' matching {target!r}' if target else ' (active)'}"
 
 
@@ -146,15 +159,24 @@ async def move_window(
         workspace: Target workspace name/number to move the window to
     """
     results = []
-    addr = target or ""
     if x is not None and y is not None:
-        await hyprctl.dispatch("movewindowpixel", f"exact {x} {y},{addr}")
+        # Hyprland 0.55 Lua API: hl.dsp.window.move({x=N, y=N})
+        if target:
+            await hyprctl.dispatch(f"hl.dsp.window.move({{x = {x}, y = {y}, window = {hyprctl.lua_str(target)}}})")
+        else:
+            await hyprctl.dispatch(f"hl.dsp.window.move({{x = {x}, y = {y}}})")
         results.append(f"Moved to ({x},{y})")
     if workspace is not None:
+        # Hyprland 0.55 Lua API: use hl.dsp.window.move({workspace=N})
+        try:
+            ws_id = int(workspace)
+            ws_expr = str(ws_id)
+        except ValueError:
+            ws_expr = hyprctl.lua_str(workspace)
         if target:
-            await hyprctl.dispatch("movetoworkspace", f"{workspace},{target}")
+            await hyprctl.dispatch(f"hl.dsp.window.move({{workspace={ws_expr}, window={hyprctl.lua_str(target)}}})")
         else:
-            await hyprctl.dispatch("movetoworkspace", workspace)
+            await hyprctl.dispatch(f"hl.dsp.window.move({{workspace={ws_expr}}})")
         results.append(f"Moved to workspace {workspace}")
     if not results:
         return "No position or workspace specified — nothing to do."
@@ -174,7 +196,36 @@ async def resize_window(
         height: Target height in pixels
         target: Window selector. If omitted, resizes the active window.
     """
-    await hyprctl.dispatch("resizewindowpixel", f"exact {width} {height},{target or ''}")
+    # Hyprland 0.55 Lua API: hl.dsp.window.resize({w=N, h=N, x=N, y=N})
+    # Requires position — query current window position if no target
+    if target:
+        clients = await hyprctl.query("clients")
+        pos_x, pos_y = None, None
+        for c in clients:
+            if target.startswith("class:"):
+                if c["class"].lower() == target[6:].lower():
+                    pos_x, pos_y = c["at"]
+                    break
+            elif target.startswith("title:"):
+                if target[6:].lower() in c["title"].lower():
+                    pos_x, pos_y = c["at"]
+                    break
+            elif c["class"].lower() == target.lower():
+                pos_x, pos_y = c["at"]
+                break
+        if pos_x is None:
+            return f"No window found matching '{target}'"
+        await hyprctl.dispatch(
+            f"hl.dsp.window.resize({{w = {width}, h = {height}, "
+            f"x = {pos_x}, y = {pos_y}, window = {hyprctl.lua_str(target)}}})"
+        )
+    else:
+        pos = await hyprctl.query("activewindow")
+        pos_x, pos_y = pos["at"]
+        await hyprctl.dispatch(
+            f"hl.dsp.window.resize({{w = {width}, h = {height}, "
+            f"x = {pos_x}, y = {pos_y}}})"
+        )
     return f"Resized to {width}x{height}"
 
 
@@ -185,8 +236,8 @@ async def toggle_fullscreen(mode: str = "fullscreen") -> str:
     Args:
         mode: "fullscreen" for real fullscreen, "maximize" for maximized (keeps bar)
     """
-    flag = "0" if mode == "fullscreen" else "1"
-    await hyprctl.dispatch("fullscreen", flag)
+    flag = "toggle" if mode == "fullscreen" else "set"
+    await hyprctl.dispatch(f"hl.dsp.window.fullscreen({{action={hyprctl.lua_str(flag)}}})")
     return f"Toggled {mode}"
 
 
@@ -197,7 +248,10 @@ async def toggle_floating(target: str | None = None) -> str:
     Args:
         target: Window selector. If omitted, toggles the active window.
     """
-    await hyprctl.dispatch("togglefloating", target or "")
+    if target:
+        await hyprctl.dispatch(f"hl.dsp.window.float({{action={hyprctl.lua_str('toggle')}, window={hyprctl.lua_str(target)}}})")
+    else:
+        await hyprctl.dispatch(f"hl.dsp.window.float({{action={hyprctl.lua_str('toggle')}}})")
     return f"Toggled floating{f' for {target}' if target else ''}"
 
 
@@ -233,7 +287,7 @@ async def launch_app(command: str) -> str:
     Args:
         command: The command to run (e.g. "firefox", "kitty", "nautilus ~/Documents")
     """
-    await hyprctl.dispatch("exec", command)
+    await hyprctl.dispatch(f"hl.dsp.exec_cmd({hyprctl.lua_str(command)})")
     return f"Launched: {command}"
 
 
@@ -261,6 +315,7 @@ async def mouse_click(
     x: int | None = None,
     y: int | None = None,
     double: bool = False,
+    window: str | None = None,
 ) -> str:
     """Click the mouse at a position (or current position if no coordinates given).
 
@@ -269,10 +324,17 @@ async def mouse_click(
         x: X coordinate to click at (optional — clicks at current position if omitted)
         y: Y coordinate to click at (optional)
         double: Whether to double-click
+        window: Target a specific window (e.g. "class:steam"). Focuses it first.
     """
     from . import input as inp
+
+    if window:
+        await hyprctl.dispatch(f"hl.dsp.focus({{window={hyprctl.lua_str(window)}}})")
+        await asyncio.sleep(0.3)
+
     if x is not None and y is not None:
         await inp.move_cursor(x, y)
+        await asyncio.sleep(0.2)  # let cursor settle before clicking
     await inp.click(button, double=double)
     pos = f" at ({x},{y})" if x is not None and y is not None else ""
     kind = "Double-clicked" if double else "Clicked"
@@ -365,8 +427,11 @@ async def send_shortcut(mods: str, key: str, target: str | None = None) -> str:
         key: Key name (e.g. "c", "F4", "Return", "space")
         target: Optional window selector (e.g. "class:firefox"). Empty = active window.
     """
-    target_str = target or ""
-    await hyprctl.dispatch("sendshortcut", f"{mods}, {key}, {target_str}")
+    # Hyprland 0.55 Lua API: use hl.dsp.send_shortcut({mods, key, window})
+    fields = [f"mods = {hyprctl.lua_str(mods)}", f"key = {hyprctl.lua_str(key)}"]
+    if target:
+        fields.append(f"window = {hyprctl.lua_str(target)}")
+    await hyprctl.dispatch(f"hl.dsp.send_shortcut({{{', '.join(fields)}}})")
     desc = f"{mods}+{key}" if mods else key
     return f"Sent shortcut {desc}{f' to {target}' if target else ''}"
 
@@ -379,8 +444,8 @@ async def screenshot(
     monitor: str | None = None,
     window: str | None = None,
     region: str | None = None,
-    max_width: int = 1024,
-    quality: int = 60,
+    max_width: int = 1920,
+    quality: int = 85,
     include_cursor: bool = False,
 ) -> list:
     """Take a screenshot and return it as an inline image with coordinate mapping.
@@ -397,8 +462,8 @@ async def screenshot(
         monitor: Capture a specific monitor (e.g. "DP-1"). Default: all monitors.
         window: Capture a specific window by selector (e.g. "class:firefox")
         region: Capture a region as "X,Y WxH" (e.g. "100,200 800x600")
-        max_width: Maximum output width in pixels (default 1024, lower = smaller output)
-        quality: JPEG quality 1-100 (default 60, lower = smaller output)
+        max_width: Maximum output width in pixels (default 1920, lower = smaller output)
+        quality: JPEG quality 1-100 (default 85, lower = smaller output)
         include_cursor: Whether to include the cursor in the screenshot
     """
     from . import screenshot as ss
@@ -518,6 +583,12 @@ async def click_text(
     """
     from . import screenshot as ss, ocr, input as inp
 
+    # Focus the target window first — first click on unfocused window
+    # only shifts focus instead of actually clicking
+    if window:
+        await hyprctl.dispatch(f"hl.dsp.focus({{window={hyprctl.lua_str(window)}}})")
+        await asyncio.sleep(0.3)
+
     if scope == "full" and not (monitor or window or region):
         png_bytes, origin_x, origin_y = await ss.capture_raw()
     else:
@@ -544,6 +615,7 @@ async def click_text(
     screen_y = match["y"] + origin_y + match["h"] // 2
 
     await inp.move_cursor(screen_x, screen_y)
+    await asyncio.sleep(0.2)  # let cursor settle before clicking
     await inp.click(button, double=double)
 
     kind = "Double-clicked" if double else "Clicked"
@@ -574,12 +646,11 @@ async def type_into(
         window: Target a specific window (e.g. "class:signal"). Default: active window.
     """
     from . import screenshot as ss, ocr, input as inp
-    import asyncio
 
     # Focus the window if specified
     if window:
-        await hyprctl.dispatch("focuswindow", window)
-        await asyncio.sleep(0.1)
+        await hyprctl.dispatch(f"hl.dsp.focus({{window={hyprctl.lua_str(window)}}})")
+        await asyncio.sleep(0.3)
 
     png_bytes, origin_x, origin_y = await _auto_scope_capture(
         None, window, None,
@@ -621,6 +692,7 @@ async def type_into(
     screen_y = match["y"] + origin_y + match["h"] // 2
 
     await inp.move_cursor(screen_x, screen_y)
+    await asyncio.sleep(0.2)
     await inp.click("left")
     await asyncio.sleep(0.1)
 
@@ -632,7 +704,7 @@ async def type_into(
     # Submit if requested
     if submit:
         await asyncio.sleep(0.05)
-        await hyprctl.dispatch("sendshortcut", ", Return, ")
+        await hyprctl.dispatch(f"hl.dsp.send_shortcut({{mods = '', key = 'Return'}})")
         result += ", pressed Enter"
 
     return result
@@ -643,8 +715,8 @@ async def screenshot_with_ocr(
     monitor: str | None = None,
     window: str | None = None,
     region: str | None = None,
-    max_width: int = 1024,
-    quality: int = 60,
+    max_width: int = 1920,
+    quality: int = 85,
     scope: str = "auto",
 ) -> list:
     """Take a screenshot AND run OCR, returning both the image and extracted text.
@@ -656,8 +728,8 @@ async def screenshot_with_ocr(
         monitor: Capture a specific monitor
         window: Capture a specific window (e.g. "class:discord")
         region: Capture a region as "X,Y WxH"
-        max_width: Maximum output width for the image (default 1024)
-        quality: JPEG quality for the image (default 60)
+        max_width: Maximum output width for the image (default 1920)
+        quality: JPEG quality for the image (default 85)
         scope: "auto" (default) captures the active window. "full" captures entire desktop.
     """
     from . import screenshot as ss, ocr
@@ -673,6 +745,54 @@ async def screenshot_with_ocr(
     image, _ = ss.resize_and_compress(png_bytes, max_width=max_width, quality=quality)
 
     return [image, f"OCR text:\n{text}"]
+
+
+@mcp.tool()
+async def screenshot_save(
+    path: str = "~/Pictures/hyprland-mcp/screenshot.png",
+    monitor: str | None = None,
+    window: str | None = None,
+    region: str | None = None,
+    scope: str = "auto",
+) -> str:
+    """Take a screenshot and save to a file. Returns the file path.
+
+    Use this to visually verify what's on screen. The saved image is full
+    resolution (no downscaling) so you can zoom in to check coordinates.
+
+    Args:
+        path: File path to save the screenshot (default: ~/Pictures/hyprland-mcp/screenshot_TIMESTAMP.png)
+        monitor: Capture a specific monitor (e.g. "DP-1")
+        window: Capture a specific window (e.g. "class:firefox")
+        region: Capture a region as "X,Y WxH" (e.g. "100,200 800x600")
+        scope: "auto" (default) captures the active window. "full" captures entire desktop.
+    """
+    from . import screenshot as ss
+
+    # Expand ~ and ensure parent directory exists
+    path = os.path.expanduser(path)
+
+    # If default path, add timestamp to avoid overwriting
+    if "screenshot.png" in path:
+        ts = time.strftime("%Y%m%d_%H%M%S")
+        path = path.replace("screenshot.png", f"screenshot_{ts}.png")
+
+    if scope == "full" and not (monitor or window or region):
+        png_bytes, origin_x, origin_y = await ss.capture_raw()
+    else:
+        png_bytes, origin_x, origin_y = await _auto_scope_capture(
+            monitor, window, region,
+        )
+
+    # Ensure parent directory exists
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+
+    with open(path, "wb") as f:
+        f.write(png_bytes)
+
+    return f"Screenshot saved to {path} ({len(png_bytes)} bytes, origin={origin_x},{origin_y})"
 
 
 # ── Entry Point ────────────────────────────────────────────────────────

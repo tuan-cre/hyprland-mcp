@@ -185,12 +185,13 @@ info "pipx found"
 
 # ── Check for Claude Code ─────────────────────────────────────────────
 
+HAS_CLAUDE=true
 if ! command -v claude &>/dev/null; then
-    error "Claude Code not found on PATH."
-    echo "  Install from: https://docs.anthropic.com/en/docs/claude-code"
-    exit 1
+    warn "Claude Code not found — skipping MCP registration."
+    HAS_CLAUDE=false
+else
+    info "Claude Code found"
 fi
-info "Claude Code found"
 
 # ── Install the package ────────────────────────────────────────────────
 
@@ -204,13 +205,21 @@ else
     info "hyprland-mcp installed"
 fi
 
-# ── Register with Claude Code ─────────────────────────────────────────
+# ── Register with Claude Code (optional) ────────────────────────────────
+
+if [ "$HAS_CLAUDE" = true ]; then
+    echo
+    echo "Registering MCP server with Claude Code..."
+    claude mcp add --transport stdio --scope user hyprland -- hyprland-mcp
+    info "MCP server registered"
+fi
 
 echo
-echo "Registering MCP server with Claude Code..."
-claude mcp add --transport stdio --scope user hyprland -- hyprland-mcp
-info "MCP server registered"
-
-echo
-info "Done! Restart Claude Code to use the hyprland tools."
-echo "  Verify with: claude mcp list"
+info "Done! hyprland-mcp is installed."
+if [ "$HAS_CLAUDE" = true ]; then
+    echo "  Restart Claude Code to use the hyprland tools."
+    echo "  Verify with: claude mcp list"
+else
+    echo "  Add the MCP server to your client manually."
+    echo "  Command: hyprland-mcp"
+fi
