@@ -50,7 +50,9 @@ async def click(button: str = "left", double: bool = False) -> None:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        await proc.communicate()
+        _, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            raise InputError(f"ydotool button down failed: {stderr.decode().strip()}")
 
         # Delay so the target app registers the press before release
         await asyncio.sleep(0.06)
@@ -61,7 +63,9 @@ async def click(button: str = "left", double: bool = False) -> None:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        await proc.communicate()
+        _, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            raise InputError(f"ydotool button up failed: {stderr.decode().strip()}")
 
         # Post-click settle so the click event fully propagates
         await asyncio.sleep(0.05)
@@ -169,6 +173,7 @@ async def key_press(keys: str, target: str | None = None) -> None:
                 )
         mods = " ".join(mods_list)
 
+    key = hyprctl.shortcut_key(key)
     fields = [f"mods = {hyprctl.lua_str(mods)}", f"key = {hyprctl.lua_str(key)}"]
     if target:
         fields.append(f"window = {hyprctl.lua_str(target)}")

@@ -2,8 +2,34 @@
 
 import asyncio
 import json
+import re
 
 from .errors import HyprctlError, require_tool
+
+
+_KEY_ALIASES = {
+    "Return": "return",
+    "Enter": "return",
+    "Escape": "escape",
+    "Esc": "escape",
+    "Space": "space",
+    "Tab": "tab",
+    "Backspace": "backspace",
+    "Delete": "delete",
+    "Del": "delete",
+    "Insert": "insert",
+    "Ins": "insert",
+    "Home": "home",
+    "End": "end",
+    "Left": "left",
+    "Right": "right",
+    "Up": "up",
+    "Down": "down",
+    "PageUp": "page_up",
+    "Page_Up": "page_up",
+    "PageDown": "page_down",
+    "Page_Down": "page_down",
+}
 
 
 async def query(command: str) -> dict | list:
@@ -31,6 +57,17 @@ def lua_str(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def shortcut_key(key: str) -> str:
+    """Normalize user-facing key names for hl.dsp.send_shortcut."""
+    if key in _KEY_ALIASES:
+        return _KEY_ALIASES[key]
+    if len(key) == 1:
+        return key.lower()
+    if re.fullmatch(r"F\d{1,2}", key):
+        return key.lower()
+    return key
+
+
 async def dispatch(call: str) -> str:
     """Run a Hyprland 0.55+ Lua dispatcher call.
 
@@ -44,7 +81,8 @@ async def dispatch(call: str) -> str:
     See: https://github.com/hyprwm/Hyprland/discussions/14772
     """
     require_tool("hyprctl")
-    for attempt in range(2):
+    attempts = 5 if "send_shortcut" in call else 2
+    for attempt in range(attempts):
         proc = await asyncio.create_subprocess_exec(
             "hyprctl", "dispatch", call,
             stdout=asyncio.subprocess.PIPE,
@@ -54,6 +92,6 @@ async def dispatch(call: str) -> str:
         out = (stdout.decode() + stderr.decode()).strip()
         if proc.returncode == 0 and not out.lstrip().lower().startswith("error:"):
             return out
-        if attempt == 0:
-            await asyncio.sleep(0.1)
+        if attempt < attempts - 1:
+            await asyncio.sleep(0.2 * (attempt + 1))
     raise HyprctlError(f"hyprctl dispatch '{call}' failed: {out}")

@@ -20,6 +20,25 @@ mcp = FastMCP(
 )
 
 
+def _window_matches_selector(client: dict, selector: str) -> bool:
+    """Return whether a Hyprland client matches a class/title selector."""
+    if selector.startswith("class:"):
+        return client["class"].lower() == selector[6:].lower()
+    if selector.startswith("title:"):
+        return selector[6:].lower() in client["title"].lower()
+    return client["class"].lower() == selector.lower()
+
+
+async def _get_window_origin(selector: str) -> tuple[int, int]:
+    """Resolve a window selector to its top-left screen coordinate."""
+    clients = await hyprctl.query("clients")
+    for client in clients:
+        if _window_matches_selector(client, selector):
+            x, y = client["at"]
+            return x, y
+    raise HyprctlError(f"No window found matching '{selector}'")
+
+
 # ── Monitors & Workspaces ──────────────────────────────────────────────
 
 
@@ -334,18 +353,8 @@ async def mouse_click(
     if window:
         await hyprctl.dispatch(f"hl.dsp.focus({{window={hyprctl.lua_str(window)}}})")
         await asyncio.sleep(0.3)
-        # Get window position to offset coordinates
         if x is not None and y is not None:
-            clients = await hyprctl.query("clients")
-            for c in clients:
-                if window.startswith("class:"):
-                    target = window[6:]
-                    if c["class"].lower() == target.lower():
-                        origin_x, origin_y = c["at"]
-                        break
-                elif c["class"].lower() == window.lower():
-                    origin_x, origin_y = c["at"]
-                    break
+            origin_x, origin_y = await _get_window_origin(window)
 
     if x is not None and y is not None:
         screen_x = x + origin_x
@@ -383,16 +392,7 @@ async def mouse_scroll(
 
     origin_x, origin_y = 0, 0
     if window and x is not None and y is not None:
-        clients = await hyprctl.query("clients")
-        for c in clients:
-            if window.startswith("class:"):
-                target = window[6:]
-                if c["class"].lower() == target.lower():
-                    origin_x, origin_y = c["at"]
-                    break
-            elif c["class"].lower() == window.lower():
-                origin_x, origin_y = c["at"]
-                break
+        origin_x, origin_y = await _get_window_origin(window)
 
     if x is not None and y is not None:
         await inp.move_cursor(x + origin_x, y + origin_y)
@@ -465,6 +465,7 @@ async def send_shortcut(mods: str, key: str, target: str | None = None) -> str:
         target: Optional window selector (e.g. "class:firefox"). Empty = active window.
     """
     # Hyprland 0.55 Lua API: use hl.dsp.send_shortcut({mods, key, window})
+    key = hyprctl.shortcut_key(key)
     fields = [f"mods = {hyprctl.lua_str(mods)}", f"key = {hyprctl.lua_str(key)}"]
     if target:
         fields.append(f"window = {hyprctl.lua_str(target)}")
@@ -741,7 +742,10 @@ async def type_into(
     # Submit if requested
     if submit:
         await asyncio.sleep(0.05)
-        await hyprctl.dispatch(f"hl.dsp.send_shortcut({{mods = '', key = 'Return'}})")
+        enter_key = hyprctl.shortcut_key("Return")
+        await hyprctl.dispatch(
+            f"hl.dsp.send_shortcut({{mods = '', key = {hyprctl.lua_str(enter_key)}}})"
+        )
         result += ", pressed Enter"
 
     return result
