@@ -325,18 +325,38 @@ async def mouse_click(
         y: Y coordinate to click at (optional)
         double: Whether to double-click
         window: Target a specific window (e.g. "class:steam"). Focuses it first.
+                When used with x/y, treats coordinates as window-relative and
+                adds the window's screen position offset.
     """
     from . import input as inp
 
+    origin_x, origin_y = 0, 0
     if window:
         await hyprctl.dispatch(f"hl.dsp.focus({{window={hyprctl.lua_str(window)}}})")
         await asyncio.sleep(0.3)
+        # Get window position to offset coordinates
+        if x is not None and y is not None:
+            clients = await hyprctl.query("clients")
+            for c in clients:
+                if window.startswith("class:"):
+                    target = window[6:]
+                    if c["class"].lower() == target.lower():
+                        origin_x, origin_y = c["at"]
+                        break
+                elif c["class"].lower() == window.lower():
+                    origin_x, origin_y = c["at"]
+                    break
 
     if x is not None and y is not None:
-        await inp.move_cursor(x, y)
+        screen_x = x + origin_x
+        screen_y = y + origin_y
+        await inp.move_cursor(screen_x, screen_y)
         await asyncio.sleep(0.2)  # let cursor settle before clicking
-    await inp.click(button, double=double)
-    pos = f" at ({x},{y})" if x is not None and y is not None else ""
+        await inp.click(button, double=double)
+        pos = f" at ({screen_x},{screen_y})"
+    else:
+        await inp.click(button, double=double)
+        pos = ""
     kind = "Double-clicked" if double else "Clicked"
     return f"{kind} {button}{pos}"
 
@@ -347,6 +367,7 @@ async def mouse_scroll(
     amount: int = 3,
     x: int | None = None,
     y: int | None = None,
+    window: str | None = None,
 ) -> str:
     """Scroll the mouse wheel.
 
@@ -355,12 +376,28 @@ async def mouse_scroll(
         amount: Number of scroll steps (default 3)
         x: X coordinate to scroll at (optional)
         y: Y coordinate to scroll at (optional)
+        window: Target a specific window. When used with x/y, treats coordinates
+                as window-relative and adds the window's screen position offset.
     """
     from . import input as inp
+
+    origin_x, origin_y = 0, 0
+    if window and x is not None and y is not None:
+        clients = await hyprctl.query("clients")
+        for c in clients:
+            if window.startswith("class:"):
+                target = window[6:]
+                if c["class"].lower() == target.lower():
+                    origin_x, origin_y = c["at"]
+                    break
+            elif c["class"].lower() == window.lower():
+                origin_x, origin_y = c["at"]
+                break
+
     if x is not None and y is not None:
-        await inp.move_cursor(x, y)
+        await inp.move_cursor(x + origin_x, y + origin_y)
     await inp.scroll(direction, amount)
-    pos = f" at ({x},{y})" if x is not None and y is not None else ""
+    pos = f" at ({x + origin_x},{y + origin_y})" if x is not None and y is not None else ""
     return f"Scrolled {direction} {amount} steps{pos}"
 
 

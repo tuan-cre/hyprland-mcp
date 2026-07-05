@@ -38,15 +38,22 @@ async def dispatch(call: str) -> str:
         hl.dsp.cursor.move({x = 100, y = 200})
         hl.dsp.focus({window = "class:firefox"})
         hl.dsp.send_shortcut({mods = "CTRL", key = "c"})
+
+    Retries once on failure — Hyprland 0.55 has an initialization bug where
+    send_shortcut (and possibly other dispatchers) fail on first use per session.
+    See: https://github.com/hyprwm/Hyprland/discussions/14772
     """
     require_tool("hyprctl")
-    proc = await asyncio.create_subprocess_exec(
-        "hyprctl", "dispatch", call,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    stdout, stderr = await proc.communicate()
-    out = (stdout.decode() + stderr.decode()).strip()
-    if proc.returncode != 0 or out.lstrip().lower().startswith("error:"):
-        raise HyprctlError(f"hyprctl dispatch '{call}' failed: {out}")
-    return out
+    for attempt in range(2):
+        proc = await asyncio.create_subprocess_exec(
+            "hyprctl", "dispatch", call,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+        out = (stdout.decode() + stderr.decode()).strip()
+        if proc.returncode == 0 and not out.lstrip().lower().startswith("error:"):
+            return out
+        if attempt == 0:
+            await asyncio.sleep(0.1)
+    raise HyprctlError(f"hyprctl dispatch '{call}' failed: {out}")
