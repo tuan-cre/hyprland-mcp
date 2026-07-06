@@ -152,7 +152,10 @@ _VALID_MODS = {"CTRL", "SHIFT", "ALT", "SUPER", "MOD2", "MOD3", "MOD5"}
 
 
 async def key_press(keys: str, target: str | None = None) -> None:
-    """Press a key combination using Hyprland's hl.dsp.send_shortcut dispatcher.
+    """Press a key combination.
+
+    For single keys (no modifiers): uses wtype for reliable Wayland input.
+    For modifier combos (ctrl+c, alt+F4, etc.): uses Hyprland send_shortcut.
 
     Args:
         keys: Key combo like "ctrl+c", "alt+F4", "Return", "super+1"
@@ -160,20 +163,31 @@ async def key_press(keys: str, target: str | None = None) -> None:
     """
     parts = keys.split("+")
     if len(parts) == 1:
-        mods = ""
-        key = parts[0]
-    else:
-        key = parts[-1]
-        mods_list = [p.upper() for p in parts[:-1]]
-        for mod in mods_list:
-            if mod not in _VALID_MODS:
-                raise InputError(
-                    f"Unknown modifier: '{mod}'. "
-                    f"Valid modifiers: {', '.join(sorted(_VALID_MODS))}"
-                )
-        mods = " ".join(mods_list)
+        # Single key — use wtype (more reliable than send_shortcut)
+        key = hyprctl.shortcut_key(parts[0])
+        if target:
+            await hyprctl.focus_window(target)
+        proc = await asyncio.create_subprocess_exec(
+            "wtype", "-k", key,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await proc.communicate()
+        if proc.returncode != 0:
+            raise InputError(f"wtype failed: {stderr.decode().strip()}")
+        return
 
-    key = hyprctl.shortcut_key(key)
+    # Modifier combo — use Hyprland send_shortcut
+    key = hyprctl.shortcut_key(parts[-1])
+    mods_list = [p.upper() for p in parts[:-1]]
+    for mod in mods_list:
+        if mod not in _VALID_MODS:
+            raise InputError(
+                f"Unknown modifier: '{mod}'. "
+                f"Valid modifiers: {', '.join(sorted(_VALID_MODS))}"
+            )
+    mods = " ".join(mods_list)
+
     fields = [f"mods = {hyprctl.lua_str(mods)}", f"key = {hyprctl.lua_str(key)}"]
     if target:
         fields.append(f"window = {hyprctl.lua_str(target)}")
